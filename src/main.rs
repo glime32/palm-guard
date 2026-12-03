@@ -1,7 +1,9 @@
 // palm-guard: palm rejection for the touchscreen (KDE Wayland). Rust port.
 //  - blocks a touch that starts on the left edge, only while Xournal++ is active
-//  - turns touch off while the pen is near (+ a short delay)
+//  - turns touch off while the pen is near (+ a short delay), except while Rnote is active
 //  - blocks a touch the screen marks as a palm
+//  - writes the time of each tap in TAPE: the on-screen keyboard, once hidden by hand,
+//    only comes back right after a tap
 // It grabs the real touchscreen and replays the allowed touches on a virtual one.
 // Asleep in poll() between events: no timer at all.
 //
@@ -20,6 +22,9 @@ use std::os::unix::io::{AsRawFd, RawFd};
 
 const NAME: &str = "Palm Guard Touchscreen";
 const FIFO: &str = "/run/palm-guard.fifo"; // KWin writes there whether Xournal++ is active
+const TAPE: &str = "/run/palm-guard.tape"; // realtime ms of the last tap
+const TAPE_MAX_S: f64 = 0.4;
+const TAPE_MAX_MM: f64 = 2.0;
 
 const EV_FF: u16 = 0x15;
 const EV_MAX: u16 = 0x1f;
@@ -195,10 +200,59 @@ fn find() -> (Option<Device>, Option<Device>) {
 struct Uinput {
     file: File,
     buf: Vec<u8>,
+    tape: Tape,
+}
+
+/// Follows what goes out (BTN_TOUCH and the pointer): a short and still touch is a tap.
+#[derive(Default)]
+struct Tape {
+    unit: (f64, f64),
+    down: bool,
+    x: i32,
+    y: i32,
+    start: Option<(f64, i32, i32, bool)>, // time, x, y, moved
+}
+
+impl Tape {
+    fn see(&mut self, t: u16, c: u16, v: i32) {
+        match (t, c) {
+            (EV_KEY, BTN_TOUCH) => self.down = v != 0,
+            (EV_ABS, ABS_X) => self.x = v,
+            (EV_ABS, ABS_Y) => self.y = v,
+            _ => {}
+        }
+    }
+
+    /// end of a frame: true when a tap just ended
+    fn frame(&mut self, now: f64) -> bool {
+        match (self.down, self.start.as_mut()) {
+            (true, None) => self.start = Some((now, self.x, self.y, false)),
+            (true, Some((_, x0, y0, moved))) => {
+                let (dx, dy) = ((self.x - *x0) as f64 / self.unit.0, (self.y - *y0) as f64 / self.unit.1);
+                *moved |= dx.hypot(dy) > TAPE_MAX_MM;
+            }
+            (false, Some(&mut (t0, _, _, moved))) => {
+                self.start = None;
+                return !moved && now - t0 < TAPE_MAX_S;
+            }
+            (false, None) => {}
+        }
+        false
+    }
+}
+
+fn write_tape() {
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let draft = format!("{TAPE}.nouveau");
+    let ok = OpenOptions::new().write(true).create(true).truncate(true).mode(0o644).open(&draft).and_then(|mut f| writeln!(f, "{ms}"));
+    if ok.is_ok() {
+        let _ = fs::rename(&draft, TAPE);
+    }
 }
 
 impl Out for Uinput {
     fn emit(&mut self, t: u16, c: u16, v: i32) {
+        self.tape.see(t, c, v);
         let ev = InputEvent { sec: 0, usec: 0, kind: t, code: c, value: v };
         let bytes = unsafe { std::slice::from_raw_parts(&ev as *const InputEvent as *const u8, std::mem::size_of::<InputEvent>()) };
         self.buf.extend_from_slice(bytes);
@@ -209,6 +263,9 @@ impl Out for Uinput {
         self.emit(EV_SYN, SYN_REPORT, 0);
         let _ = self.file.write_all(&self.buf);
         self.buf.clear();
+        if self.tape.frame(monotonic()) {
+            write_tape();
+        }
     }
 }
 
@@ -265,7 +322,7 @@ fn virtual_screen(dev: &Device) -> std::io::Result<(Uinput, HashSet<u16>, HashSe
     if ioctl(fd, UI_DEV_SETUP, &mut setup) < 0 || ioctl(fd, UI_DEV_CREATE, std::ptr::null_mut::<u8>()) < 0 {
         return Err(std::io::Error::last_os_error());
     }
-    Ok((Uinput { file, buf: Vec::with_capacity(1024) }, abss, keys))
+    Ok((Uinput { file, buf: Vec::with_capacity(1024), tape: Tape::default() }, abss, keys))
 }
 
 fn open_fifo() -> std::io::Result<File> {
@@ -281,10 +338,17 @@ fn open_fifo() -> std::io::Result<File> {
 fn read_fifo<O: Out>(fifo: &mut File, f: &mut Filter<O>) {
     let mut buf = [0u8; 4096];
     if let Ok(n) = fifo.read(&mut buf) {
-        if let Some(&last) = buf[..n].iter().rev().find(|b| **b == b'0' || **b == b'1') {
-            f.xournal = last == b'1';
+        // "1" / "0": Xournal++ open or not (KWin relay); "r1" / "r0": Rnote active or not (Rnote itself)
+        for line in String::from_utf8_lossy(&buf[..n]).lines() {
+            match line.trim() {
+                "1" => f.xournal = true,
+                "0" => f.xournal = false,
+                "r1" => f.rnote = true,
+                "r0" => f.rnote = false,
+                _ => continue,
+            }
             if f.test {
-                println!("{}", if f.xournal { "Xournal++ actif" } else { "Xournal++ inactif" });
+                println!("Xournal++ {}, Rnote {}", if f.xournal { "actif" } else { "inactif" }, if f.rnote { "actif" } else { "inactif" });
             }
         }
     }
@@ -319,7 +383,10 @@ fn main() {
         (None, HashSet::new(), HashSet::new())
     } else {
         match virtual_screen(&screen) {
-            Ok((u, a, k)) => (Some(u), a, k),
+            Ok((mut u, a, k)) => {
+                u.tape.unit = (geo.ux, geo.uy);
+                (Some(u), a, k)
+            }
             Err(e) => {
                 println!("uinput : {e}");
                 std::process::exit(1);
@@ -331,6 +398,10 @@ fn main() {
         std::process::exit(1);
     }
     let mut f = Filter::new(out, geo, keys, abss, test);
+    f.survol = std::env::var("PALM_GUARD_SURVOL").is_ok_and(|v| v == "tout");
+    if f.survol {
+        println!("Mode survol : toucher coupé seulement quand le stylet écrit");
+    }
     let mut fifo = match open_fifo() {
         Ok(fd) => fd,
         Err(e) => {
@@ -420,5 +491,30 @@ fn replay(path: &str) {
             }
             None => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn touch(t: &mut Tape, at: &[(f64, bool, i32, i32)]) -> Vec<bool> {
+        at.iter()
+            .map(|&(now, down, x, y)| {
+                t.see(EV_KEY, BTN_TOUCH, down as i32);
+                t.see(EV_ABS, ABS_X, x);
+                t.see(EV_ABS, ABS_Y, y);
+                t.frame(now)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn tape() {
+        let mut t = Tape { unit: (10.0, 10.0), ..Tape::default() };
+        assert_eq!(touch(&mut t, &[(0.0, true, 100, 100), (0.1, true, 105, 100), (0.15, false, 105, 100)]), [false, false, true]);
+        assert_eq!(touch(&mut t, &[(1.0, true, 100, 100), (1.1, true, 150, 100), (1.15, true, 100, 100), (1.2, false, 100, 100)]), [false, false, false, false]);
+        assert_eq!(touch(&mut t, &[(2.0, true, 100, 100), (2.5, false, 100, 100)]), [false, false]);
+        assert_eq!(touch(&mut t, &[(3.0, true, 100, 100), (3.1, false, 100, 100)]), [false, true]);
     }
 }

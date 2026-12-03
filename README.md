@@ -11,7 +11,8 @@ On my Lenovo Yoga 7 2-in-1, resting my hand on the left edge of the screen while
 ## Features
 
 - **Left dead zone (20 mm)** — a touch that *starts* there is ignored, but only while a Xournal++ window is open. Everywhere else every edge works normally.
-- **Pen near the screen = touch off** — fingers are ignored while the pen hovers, and come back 0.3 s after it leaves.
+- **Pen near the screen = touch off** — fingers are ignored while the pen hovers, and come back 0.3 s after it leaves. With `PALM_GUARD_SURVOL=tout`, touch stays on while the pen hovers and is off only while it writes. Rnote sorts out the palm itself: when it writes `r1` to the control pipe, touch is left alone.
+- **Taps are timestamped** in `/run/palm-guard.tape`, so an on-screen keyboard hidden by hand only comes back right after a tap.
 - **Palms flagged by the hardware** (`MT_TOOL_PALM`) are dropped.
 - A finger in the middle of the screen behaves exactly as before: scroll, zoom, everything.
 - **Zero battery cost**: the daemon (Rust, ~2.6 MB of RAM) sleeps on `poll()` with no timer at all, and only wakes up when you touch the screen or bring the pen close.

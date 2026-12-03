@@ -11,7 +11,8 @@ Sur mon Lenovo Yoga 7 2-in-1, quand je pose la main sur le bord gauche de l'écr
 ## Ce qu'il fait
 
 - **Zone morte à gauche (20 mm)** : une touche qui *commence* dans cette bande est ignorée, mais seulement quand une fenêtre Xournal++ est ouverte. Le reste du temps, tous les bords marchent normalement (fermer une fenêtre au doigt, etc.).
-- **Stylet proche = tactile coupé** : dès que le stylet survole l'écran, les doigts sont ignorés, puis réactivés 0,3 s après qu'il s'éloigne.
+- **Stylet proche = tactile coupé** : dès que le stylet survole l'écran, les doigts sont ignorés, puis réactivés 0,3 s après qu'il s'éloigne. Avec `PALM_GUARD_SURVOL=tout`, le tactile reste actif pendant le survol et n'est coupé que quand le stylet écrit. Rnote gère la paume lui-même : quand il écrit `r1` dans la file de commande, le tactile n'est plus touché.
+- **Heure de chaque tape** dans `/run/palm-guard.tape` : un clavier virtuel masqué à la main ne revient que juste après une tape.
 - **Paumes signalées par l'écran** : si le pilote marque une touche comme paume (`MT_TOOL_PALM`), elle est jetée.
 - Un doigt au milieu de l'écran passe comme avant : défilement, zoom, tout marche.
 

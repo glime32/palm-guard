@@ -33,8 +33,7 @@ const PALM: i32 = 2;
 // settings
 pub const EDGE_LEFT_MM: f64 = 20.0; // dead zone on the left edge (right, top, bottom: 0)
 const XOURNAL_ONLY: bool = true; // dead zone only while Xournal++ is active
-const PEN_BLOCKS: bool = true; // pen near the screen = touch off
-const PEN_DELAY: f64 = 0.3; // seconds after the pen leaves
+const PEN_DELAY: f64 = 0.3; // seconds after the pen leaves, or lifts in survol mode
 const PALM_MM: f64 = 0.0; // wider touch = palm (0 = off)
 pub const SCREEN_MM: (f64, f64) = (301.5, 188.5); // 14" 16:10 screen
 
@@ -125,12 +124,16 @@ pub struct Filter<O: Out> {
     lost: bool,
     pen_near: bool,
     pen_left: f64,
+    pen_down: bool,
+    pen_up: f64,
     pub xournal: bool,
+    pub rnote: bool, // Rnote active: it sorts out the palm itself
+    pub survol: bool, // touch stays on while the pen hovers, off only while it writes
 }
 
 impl<O: Out> Filter<O> {
     pub fn new(out: Option<O>, geo: Geo, keys: HashSet<u16>, abss: HashSet<u16>, test: bool) -> Self {
-        Filter { out, geo, keys, abss, test, slots: BTreeMap::new(), cur: 0, vid: 0, lost: false, pen_near: false, pen_left: -100.0, xournal: false }
+        Filter { out, geo, keys, abss, test, slots: BTreeMap::new(), cur: 0, vid: 0, lost: false, pen_near: false, pen_left: -100.0, pen_down: false, pen_up: -100.0, xournal: false, rnote: false, survol: false }
     }
 
     fn emit(&mut self, t: u16, c: u16, v: i32) {
@@ -207,7 +210,12 @@ impl<O: Out> Filter<O> {
         if ongoing {
             return None;
         }
-        if PEN_BLOCKS && (self.pen_near || now - self.pen_left < PEN_DELAY) {
+        let pen = if self.survol {
+            self.pen_down || now - self.pen_up < PEN_DELAY
+        } else {
+            self.pen_near || now - self.pen_left < PEN_DELAY
+        };
+        if pen && !self.rnote {
             return Some("stylet proche");
         }
         let edges = self.xournal || !XOURNAL_ONLY;
@@ -331,7 +339,22 @@ impl<O: Out> Filter<O> {
 
     // pen
     pub fn pen(&mut self, t: u16, c: u16, v: i32, now: f64) {
-        if t != EV_KEY || (c != BTN_TOOL_PEN && c != BTN_TOOL_RUBBER) {
+        if t != EV_KEY {
+            return;
+        }
+        if c == BTN_TOUCH {
+            if v != 0 && !self.pen_down {
+                self.pen_down = true;
+                if self.survol {
+                    self.cancel_all();
+                }
+            } else if v == 0 && self.pen_down {
+                self.pen_down = false;
+                self.pen_up = now;
+            }
+            return;
+        }
+        if c != BTN_TOOL_PEN && c != BTN_TOOL_RUBBER {
             return;
         }
         if v != 0 {
@@ -340,7 +363,7 @@ impl<O: Out> Filter<O> {
                 if self.test {
                     println!("Stylet proche");
                 }
-                if PEN_BLOCKS {
+                if !self.survol {
                     self.cancel_all();
                 }
             }
