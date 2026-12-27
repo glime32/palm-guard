@@ -33,6 +33,8 @@ Côté batterie c'est neutre : le démon (en Rust, ~2,6 Mo de RAM) dort sur `pol
 
 ## Installation
 
+**Télécharger :** [dernière version](https://github.com/glime32/palm-guard/releases/latest), déjà compilé pour Linux x86-64.
+
 Testé sur CachyOS, KDE Plasma 6.8, Lenovo Yoga 7 2-in-1 14ILL10 (Wacom HID 53FD).
 
 ```bash

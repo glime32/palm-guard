@@ -29,6 +29,8 @@ On my Lenovo Yoga 7 2-in-1, resting my hand on the left edge of the screen while
 
 ## Install
 
+**Download:** [latest release](https://github.com/glime32/palm-guard/releases/latest), built for Linux x86-64.
+
 ```bash
 git clone https://github.com/glime32/palm-guard
 cd palm-guard
